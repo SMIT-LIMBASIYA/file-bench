@@ -1,0 +1,12 @@
+tests
+data
+.env
+.venv
+Dockerfile
+docker-compose.yml
+Caddyfile
+dev.py
+pytest.ini
+requirements-dev.txt
+*.md
+FEATURES.txt

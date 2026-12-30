@@ -9,7 +9,7 @@ from pathlib import Path
 import pymupdf
 
 from . import editor, pdfs
-from .errors import UserError
+from .errors import Missing, UserError
 
 MAX_VERSIONS = 40
 MAX_BYTES = 600 * 1024 * 1024
@@ -35,8 +35,28 @@ class Sessions:
     def _folder(self, sid) -> Path:
         folder = self.root / sid
         if not re.fullmatch(r"[0-9a-f]{24}", sid) or not (folder / "meta.json").exists():
-            raise UserError("This editing session has ended. Open the PDF again.")
+            raise Missing("This editing session has ended. Open the PDF again.", f"edit/{sid}")
         return folder
+
+    def expect(self, sid, version):
+        """On a temporary site another copy may have moved on. Then this one's version is out of date."""
+        if version is not None and self.state(sid)["version"] != version:
+            raise Missing("This editing session has ended. Open the PDF again.", f"edit/{sid}")
+
+    def current_path(self, sid) -> Path:
+        return self._folder(sid) / f"{self.state(sid)['version']}.pdf"
+
+    def restore(self, sid, data: bytes, name: str, version: int) -> dict:
+        """Put back an editing session as the browser last saw it. Its undo history is lost."""
+        if not re.fullmatch(r"[0-9a-f]{24}", sid) or version < 0:
+            raise UserError("This editing session can't be continued. Open the PDF again.")
+        doc, folder = pdfs.open_pdf(data, name), self.root / sid
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir()
+        (folder / f"{version}.pdf").write_bytes(data)
+        meta = {"name": name, "versions": [version], "at": 0, "next": version + 1, "pages": doc.page_count}
+        self._write(sid, meta)
+        return self.state(sid, meta)
 
     def _read(self, sid):
         return json.loads((self._folder(sid) / "meta.json").read_text("utf-8"))

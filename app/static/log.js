@@ -1,4 +1,5 @@
 import { $, api, fail, h, toast } from "./app.js";
+import { site } from "./keep.js";
 
 const KINDS = [["", "Everything"], ["file", "Files"], ["tool", "Conversions and tools"], ["edit", "PDF edits"], ["signin", "Devices and sign-in"], ["problem", "Problems and wrong passwords"], ["system", "System"]];
 const at = (t, o) => new Date(t * 1000).toLocaleString([], o);
@@ -50,13 +51,14 @@ export function logView(root) {
     return h("li", { class: `device${device === d.id ? " on" : ""}${d.ended ? " over" : ""}` }, title,
       h("p", {}, d.current ? h("span", { class: "now" }, "This device") : d.ended ? `${d.reason || "Signed out"}, ${full(d.ended)}` : h("span", { class: ago(d.seen) === "Active now" ? "now" : "" }, ago(d.seen))),
       d.name && h("p", {}, d.about), h("p", {}, `IP address ${d.ip}`), h("p", {}, `Signed in ${full(d.created)}`),
-      !d.ended && h("div", { class: "row" }, h("button", { onclick: rename }, "Rename"), !d.current && h("button", { class: "danger", onclick: () => act(`devices/${d.id}/end`, "Signed out " + label) }, "Sign out")));
+      !d.ended && h("div", { class: "row" }, h("button", { onclick: rename }, "Rename"), !d.current && !site.temporary && h("button", { class: "danger", onclick: () => act(`devices/${d.id}/end`, "Signed out " + label) }, "Sign out")));
   }
   function drawDevices() {
     if (naming) return;
     const live = devices.filter((d) => !d.ended), over = devices.filter((d) => d.ended);
     left.replaceChildren(...[h("h2", {}, `Signed in now (${live.length})`), h("ul", {}, live.map(card)),
-      live.length > 1 && h("button", { class: "danger", style: { marginBottom: "1.6rem" }, onclick: async () => { try { await api("devices/end-others", { method: "POST" }); toast("Other devices signed out"); await load(); } catch (e) { fail(e); } } }, "Sign out all other devices"),
+      site.temporary && h("p", { class: "hint" }, "This is the temporary site. It forgets the log and devices from time to time, and sign-ins end within a day."),
+      live.length > 1 && !site.temporary && h("button", { class: "danger", style: { marginBottom: "1.6rem" }, onclick: async () => { try { await api("devices/end-others", { method: "POST" }); toast("Other devices signed out"); await load(); } catch (e) { fail(e); } } }, "Sign out all other devices"),
       over.length && h("h2", {}, "Signed out"), over.length && h("ul", {}, over.map(card))].filter(Boolean));
   }
   function drawEvents() {

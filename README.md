@@ -38,3 +38,5 @@ See [DEPLOY.md](DEPLOY.md).
 - Text inside a scanned page is part of a picture. Use Erase, then Add text.
 - Uploads are removed after 24 hours and unfinished edits after 48. Results follow the last-10 rule.
 - PyMuPDF is licensed under the AGPL. Private use is fine. If you open the site to other people, you must offer them its source code.
+
+To run a temporary version on Vercel, see [VERCEL.md](VERCEL.md).

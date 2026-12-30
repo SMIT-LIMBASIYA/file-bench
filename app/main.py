@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import re
 import threading
@@ -14,9 +15,9 @@ from fastapi import Body, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import activity, editor, fonts, imaging, pdfs, tools
+from . import activity, editor, fonts, imaging, pdfs, temporary as temp, tools
 from .auth import COOKIE, Auth
-from .errors import UserError
+from .errors import Missing, UserError
 from .sessions import Sessions
 from .store import Store, safe_name
 
@@ -28,10 +29,14 @@ log = logging.getLogger("file-tool")
 who: ContextVar[dict | None] = ContextVar("who", default=None)  # the signed-in device making this request
 
 
-def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, timezone=None) -> FastAPI:
+def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, timezone=None, temporary=False, secret=None) -> FastAPI:
+    """temporary is for hosts with no lasting disk: smaller files, no favourites, and passes signed with secret."""
     root = Path(data_dir or os.environ.get("DATA_DIR", "data"))
     root.mkdir(parents=True, exist_ok=True)
-    auth = Auth(password or os.environ.get("APP_PASSWORD", ""), root, timezone or os.environ.get("TIMEZONE"))
+    secret = (secret or os.environ.get("SESSION_SECRET", "")) if temporary else None
+    if temporary and len(secret) < 32:
+        raise RuntimeError("Set SESSION_SECRET to at least 32 random characters.")
+    auth = Auth(password or os.environ.get("APP_PASSWORD", ""), root, timezone or os.environ.get("TIMEZONE"), secret)
     history = activity.Activity(root)
     history.end_old_locks(auth.lock)
 
@@ -40,7 +45,7 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         history.record(kind, text, detail, me and me["id"], me and me["ip"])
 
     secure = secure_cookie if secure_cookie is not None else os.environ.get("COOKIE_SECURE", "true").lower() != "false"
-    limit = int(max_mb or os.environ.get("MAX_UPLOAD_MB", "100")) * 1024 * 1024
+    limit = temp.MAX_MB * 1024 * 1024 if temporary else int(max_mb or os.environ.get("MAX_UPLOAD_MB", "100")) * 1024 * 1024
     store, sessions = Store(root, lambda name, why: record("file", f"Removed {name} automatically", why)), Sessions(root / "edit")
     work = threading.Lock()  # PyMuPDF must not run on two threads at once
 
@@ -69,7 +74,14 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
     async def guard(request: Request, call_next):
         path = request.url.path
         allowed = path in OPEN_PATHS or path.startswith("/static/fonts/")
-        me = None if allowed else history.current(request.cookies.get(COOKIE), auth.lock, _ip(request))
+        token = request.cookies.get(COOKIE)
+        if temporary and not allowed:
+            card = temp.read_pass(auth.lock, token)
+            if card:
+                history.welcome(token, auth.lock, _ip(request), card)
+            else:
+                token = None
+        me = None if allowed else history.current(token, auth.lock, _ip(request))
         who.set(me)
         if not allowed and not me:
             if path.startswith("/api/"):
@@ -98,6 +110,8 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         return response
 
     def _ip(request):
+        if temporary:  # Vercel sets this itself, so a visitor can't fake it
+            return request.headers.get("x-forwarded-for", "?").split(",")[0].strip()[:60]
         return request.client.host if request.client else "?"
 
     def _same_site(request):
@@ -106,6 +120,8 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
 
     @app.exception_handler(UserError)
     async def user_error(request, exc):
+        if temporary and isinstance(exc, Missing):
+            return JSONResponse({"error": str(exc), "gone": exc.what}, 410)
         if who.get() and request.method == "POST":
             path = request.url.path
             doing = "Couldn't add a file" if path == "/api/upload" else f"Couldn't finish: {tools.NAMES.get(path.split('/')[-1], 'a tool')}" if "/run/" in path else "Couldn't make an edit" if "/edit" in path else "An action was refused"
@@ -138,7 +154,8 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
             history.record("problem", "Locked out after 5 wrong passwords" if locked else "Wrong password", ip=ip, about=activity.describe(agent, model)[0])
             return JSONResponse({"error": "That password isn't right."}, 401)
         response = JSONResponse({"ok": True})
-        response.set_cookie(COOKIE, history.sign_in(auth.lock, ip, agent, model), max_age=activity.SESSION_DAYS * 86400, httponly=True, secure=secure, samesite="strict")
+        response.set_cookie(COOKIE, history.sign_in(auth.lock, ip, agent, model, temp.make_pass if temporary else None),
+                            max_age=temp.PASS_HOURS * 3600 if temporary else activity.SESSION_DAYS * 86400, httponly=True, secure=secure, samesite="strict")
         return response
 
     @app.post("/api/logout")
@@ -148,6 +165,10 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE)
         return response
+
+    @app.get("/api/about")
+    def about():
+        return {"temporary": temporary, "max_mb": limit // 1024 // 1024}
 
     # ---------- log ----------
 
@@ -163,12 +184,14 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
 
     @app.post("/api/devices/end-others")
     def end_others():
+        _lasting("Sign-ins here end by themselves within a day.")
         n = history.end_others(who.get()["id"], "Signed out from another device")
         record("signin", f"Signed out {n} other device{'s' * (n != 1)}")
         return devices()
 
     @app.post("/api/devices/{did}/end")
     def end_device(did: str):
+        _lasting("Sign-ins here end by themselves within a day.")
         name = history.end(did, "Signed out from another device")
         record("signin", f"Signed out {name}")
         return devices()
@@ -176,6 +199,14 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
     @app.get("/api/log")
     def events(device: str | None = None, kind: str | None = None, before: int | None = None):
         return history.events(device, kind, before)
+
+    def _lasting(why):
+        if temporary:
+            raise UserError(f"This isn't available on the temporary site. {why}")
+
+    def _temporary_only():
+        if not temporary:
+            raise UserError("That action isn't available.")
 
     # ---------- files ----------
 
@@ -209,17 +240,36 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         record("file", f"Uploaded {f['name']}", activity.size_text(len(data)) + (f", {pages} pages" if pages and pages > 1 else ""))
         return f
 
+    @app.post("/api/restore")
+    def restore(file: UploadFile = File(), id: str = Form(pattern="^[0-9a-f]{24}$"), name: str = Form(max_length=300), kind: str = Form(pattern="^(upload|result)$")):
+        """The browser gives back a file this copy of a temporary site doesn't have."""
+        _temporary_only()
+        data, name = file.file.read(limit + 1), safe_name(name)
+        if len(data) > limit:
+            raise UserError(f"{name} is over {limit // 1024 // 1024} MB, too big for the temporary site to use again. You can still download it.")
+        other = mimetypes.guess_type(name)[0] if name.lower().endswith((".zip", ".docx", ".txt")) else None
+        with work:
+            mime, pages = (other, None) if other else _describe(data, name)
+        return store.add(data, name, mime, kind=kind, pages=pages, fid=id)
+
     @app.get("/api/files")
     def files():
         return {"files": store.results()}
 
     @app.get("/api/files/{fid}/download")
-    def download(fid: str, request: Request):
+    def download(fid: str, request: Request, keep: bool = False):
         f = store.get(fid)
-        if request.headers.get("range", "bytes=0-").startswith("bytes=0-"):  # not the later parts of one download
+        if not keep and request.headers.get("range", "bytes=0-").startswith("bytes=0-"):  # not the later parts of one download
             record("file", f"Downloaded {f['name']}", activity.size_text(f["size"]))
         return FileResponse(store.path(fid), media_type=f["mime"], headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(f['name'])}"})
+
+    def _picture(png, **headers):
+        """A redrawn page. A temporary site can't send big replies, so there it may become a JPEG."""
+        kind = "image/png"
+        if temporary and len(png) > temp.MAX_PICTURE:
+            png, kind = imaging.encode(imaging.open_image(png, "page.png")[0], "jpg", quality=85).data, "image/jpeg"
+        return Response(png, media_type=kind, headers={"Cache-Control": "private, max-age=3600", **headers})
 
     @app.get("/api/files/{fid}/preview")
     def preview(fid: str, page: int = 1, width: int = 400):
@@ -227,8 +277,7 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         f, width = store.get(fid), max(40, min(width, 2000))
         if f["mime"] == tools.PDF:
             with work:
-                png = pdfs.page_png(store.read(fid), page, width)
-            return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+                return _picture(pdfs.page_png(store.read(fid), page, width))
         if not f["mime"].startswith("image/"):
             raise UserError("There's no preview for this kind of file.")
         with work:
@@ -236,11 +285,12 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         img = frames[min(max(page, 1), len(frames)) - 1]
         size = img.size
         img = imaging._scaled(img, min(1, width / img.width))
-        return Response(imaging.encode(img, "png").data, media_type="image/png",
-                        headers={"Cache-Control": "private, max-age=3600", "X-Image-Size": f"{size[0]}x{size[1]}"})
+        return _picture(imaging.encode(img, "png").data, **{"X-Image-Size": f"{size[0]}x{size[1]}"})
 
     @app.patch("/api/files/{fid}")
     def change(fid: str, favourite: bool | None = Body(None), name: str | None = Body(None, max_length=300)):
+        if favourite is not None:
+            _lasting("Favourites need your own server.")
         old = store.get(fid)["name"]
         if name is not None:
             record("file", f"Renamed {old} to {store.rename(fid, name)['name']}")
@@ -279,20 +329,46 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         record("edit", f"Opened {f['name']} in the editor")
         return state
 
+    def _expect(sid, version):
+        if temporary:
+            sessions.expect(sid, version)
+
     @app.get("/api/edit/{sid}")
-    def edit_state(sid: str):
+    def edit_state(sid: str, v: int | None = None):
+        _expect(sid, v)
         return sessions.state(sid)
 
-    @app.get("/api/edit/{sid}/page/{number}")
-    def edit_page(sid: str, number: int):
+    @app.get("/api/edit/{sid}/backup")
+    def edit_backup(sid: str, v: int):
+        """The PDF as it is now, for the browser to hold on a temporary site."""
+        _temporary_only()
         with work:
+            _expect(sid, v)
+            data = sessions.current_path(sid).read_bytes()
+        if len(data) > limit:
+            raise UserError("This PDF is too big to hold.")
+        return Response(data, media_type="application/octet-stream")
+
+    @app.post("/api/edit/{sid}/restore")
+    def edit_restore(sid: str, file: UploadFile = File(), name: str = Form(max_length=300), version: int = Form()):
+        _temporary_only()
+        data = file.file.read(limit + 1)
+        if len(data) > limit:
+            raise UserError(f"This PDF has grown past {limit // 1024 // 1024} MB, too big for the temporary site.")
+        with work:
+            return sessions.restore(sid, data, safe_name(name), version)
+
+    @app.get("/api/edit/{sid}/page/{number}")
+    def edit_page(sid: str, number: int, v: int | None = None):
+        with work:
+            _expect(sid, v)
             return editor.read_page(sessions.document(sid), number)
 
     @app.get("/api/edit/{sid}/page/{number}/image")
     def edit_image(sid: str, number: int, v: int, width: int = 1000):
         with work:
-            png = pdfs.page_png(sessions.document(sid), number, max(40, min(width, 3000)))
-        return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+            _expect(sid, v)
+            return _picture(pdfs.page_png(sessions.document(sid), number, max(40, min(width, 3000))))
 
     @app.get("/api/edit/{sid}/page/{number}/font")
     def edit_font(sid: str, number: int, name: str):
@@ -316,12 +392,15 @@ def create_app(password=None, data_dir=None, secure_cookie=None, max_mb=None, ti
         if data and len(data) > limit:
             raise UserError(f"Pictures can be at most {limit // 1024 // 1024} MB.")
         with work:
+            _expect(sid, version)
             state = sessions.apply(sid, op, version, data)
         record("edit", activity.edit_text(op), state["name"])
         return state
 
     @app.post("/api/edit/{sid}/{action}")
-    def edit_step(sid: str, action: str):
+    def edit_step(sid: str, action: str, v: int | None = None):
+        with work:
+            _expect(sid, v)
         if action in ("undo", "redo"):
             with work:
                 state = sessions.step(sid, -1 if action == "undo" else 1)

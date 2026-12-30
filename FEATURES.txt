@@ -143,7 +143,15 @@ Settings:
 - Built with Python, FastAPI, PyMuPDF, Pillow, SQLite and plain JavaScript.
 
 
-10. LIMITS TO KNOW
+10. TEMPORARY VERSION
+---------------------
+- The same code can run on Vercel until your own server is ready.
+- There, files can be at most 4 MB and favourites are off. Files stay only while
+  the page is open, so download what you make.
+- On your own server everything is on. See VERCEL.md and DEPLOY.md.
+
+
+11. LIMITS TO KNOW
 ------------------
 - PDFs often hold only the letters they use. If you type a missing one, the
   closest font draws it and the editor tells you.

@@ -15,8 +15,9 @@ DATE = "{date}"
 
 
 class Auth:
-    def __init__(self, password: str, root: Path, timezone: str | None = None):
-        """password may contain {date}, which stands for today's date as 30_12_2026."""
+    def __init__(self, password: str, root: Path, timezone: str | None = None, secret: str | None = None):
+        """password may contain {date}, which stands for today's date as 30_12_2026.
+        Without a secret, one is made and kept in root."""
         self.pattern = password or ""
         try:
             self.zone = ZoneInfo(timezone) if timezone else None
@@ -25,12 +26,12 @@ class Auth:
         if len(self.today()) < 10 or self.pattern.strip() == DATE:
             raise RuntimeError("Set APP_PASSWORD to a password of at least 10 characters.")
         path = root / "secret.key"
-        if not path.exists():
+        if not secret and not path.exists():
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as f:
                 f.write(secrets.token_bytes(32))
         # Sign-ins are tied to the password setting, so changing it signs every device out. A new day doesn't.
-        self.lock = hmac.new(path.read_bytes(), self.pattern.encode(), hashlib.sha256).hexdigest()
+        self.lock = hmac.new(secret.encode() if secret else path.read_bytes(), self.pattern.encode(), hashlib.sha256).hexdigest()
         self.failed: dict[str, list[float]] = {}
 
     def today(self) -> str:

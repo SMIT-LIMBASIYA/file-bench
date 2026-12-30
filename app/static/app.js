@@ -1,5 +1,6 @@
 import { logView } from "./log.js";
 import { openEditor } from "./editor.js";
+import { giveBack, hold, holdEdit, letGo, mend, results, saveHeld, site } from "./keep.js";
 import { setLight } from "./light.js";
 import { count, flip, glide, pop, swap } from "./motion.js";
 
@@ -19,13 +20,15 @@ export function h(tag, props = {}, ...kids) {
 }
 export const $ = (s, root = document) => root.querySelector(s);
 
-export async function api(path, { method = "GET", json, form } = {}) {
+export async function api(path, { method = "GET", json, form } = {}, tries = 0) {
   let r;
   try {
     r = await fetch("/api/" + path, { method, headers: json ? { "Content-Type": "application/json" } : {}, body: json ? JSON.stringify(json) : form });
   } catch { throw new Error("The server can't be reached. Check your connection."); }
   if (r.status === 401) { location.href = "/login"; throw new Error("Sign in again to continue."); }
   const data = await r.json().catch(() => ({}));
+  if (r.status === 410 && tries < 250 && (await giveBack(data.gone))) return api(path, { method, json, form }, tries + 1);
+  if (r.status === 413) throw new Error(data.error || `Files can be at most ${site.max_mb} MB.`);
   if (!r.ok) throw new Error(data.error || "That didn't work. Check the values and try again.");
   return data;
 }
@@ -48,8 +51,13 @@ export function pickFiles(accept, multiple, done) {
   input.addEventListener("change", () => input.files.length && done([...input.files]));
   input.click();
 }
+export const tooBig = (file) => file.size > site.max_mb * 1048576 && `${file.name} is over ${site.max_mb} MB.`;
+/** A link that saves a file. On the temporary site it comes from this page, not the server. */
+export const downloadLink = (f) => h("a", { class: "button", href: `/api/files/${f.id}/download`, download: "",
+  onclick: (e) => { if (site.temporary) { e.preventDefault(); saveHeld(f).catch(fail); } } }, "Download");
 export function upload(file, onprogress = () => {}) {
   return new Promise((ok, no) => {
+    if (tooBig(file)) return no(new Error(tooBig(file)));
     const x = new XMLHttpRequest(), form = new FormData();
     form.append("file", file);
     x.open("POST", "/api/upload");
@@ -58,6 +66,7 @@ export function upload(file, onprogress = () => {}) {
       let d = {};
       try { d = JSON.parse(x.responseText); } catch {}
       if (x.status === 401) location.href = "/login";
+      if (x.status === 200) hold(d, file);
       x.status === 200 ? ok(d) : no(new Error(d.error || (x.status === 413 ? `${file.name} is too big.` : `${file.name} couldn't be added.`)));
     };
     x.onerror = () => no(new Error("The upload stopped. Check your connection."));
@@ -169,7 +178,7 @@ function fillMat(mat) {
   const tool = TOOLS[state.tool];
   if (!state.files.length) {
     mat.replaceChildren(h("div", { class: "empty" },
-      h("div", { class: "drop lens", "data-lens": "" }, h("h2", {}, tool.pdf ? "Drop a PDF here" : "Drop pictures or PDFs here"), h("p", {}, "Up to 100 MB each."), h("button", { class: "primary", onclick: choose }, tool.many ? "Choose files" : "Choose a PDF"))));
+      h("div", { class: "drop lens", "data-lens": "" }, h("h2", {}, tool.pdf ? "Drop a PDF here" : "Drop pictures or PDFs here"), h("p", {}, `Up to ${site.max_mb} MB each.${site.temporary ? " Nothing is kept here, so download what you make." : ""}`), h("button", { class: "primary", onclick: choose }, tool.many ? "Choose files" : "Choose a PDF"))));
     return;
   }
   const paged = tool.pages && state.files[0]?.pages && isPdf(state.files[0]);
@@ -232,7 +241,7 @@ function fileSheet(f, i) {
   if (f.id && canPreview(f)) {
     const inner = h("div", { class: "inner" });
     // The same picture is kept between redraws, so nothing blinks
-    const img = f.img ??= h("img", { alt: "", src: preview(f.id, 1, 500) });
+    const img = f.img ??= mend(h("img", { alt: "", src: preview(f.id, 1, 500) }), f.id);
     const settle = () => {
       f.w = img.naturalWidth; f.h = img.naturalHeight;
       const m = lay(f.w, f.h);
@@ -251,7 +260,7 @@ function fileSheet(f, i) {
 }
 function pageSheet(p, i) {
   const f = state.files[0], sheet = h("div", { class: "sheet" }), li = h("li", { "data-key": `${f.id}-${p.key ??= Math.random()}` }, sheet), k = scale() * 190;
-  const img = p.img ??= h("img", { alt: `Page ${p.page}`, src: preview(f.id, p.page, 300), loading: "lazy" });
+  const img = p.img ??= mend(h("img", { alt: `Page ${p.page}`, src: preview(f.id, p.page, 300), loading: "lazy" }), f.id);
   Object.assign(sheet.style, { width: k * 0.75 + "px", height: k + "px" });
   const turn = () => {
     const r = img.naturalWidth / img.naturalHeight || 0.7, side = p.rotate % 180 !== 0, w = r >= 1 ? k : k * r, ht = r >= 1 ? k / r : k;
@@ -320,11 +329,13 @@ async function runTool() {
   try {
     const r = await api("run/" + state.tool, { method: "POST", json: { files: state.files.map((f) => f.id), options: payload() } });
     state.results = r.files;
+    r.files.forEach((f) => hold(f));
   } catch (e) { fail(e); }
   state.busy = false;
   if ($(".settings")) { drawSettings(); $(".result")?.scrollIntoView({ block: "nearest" }); }
 }
 function starButton(f, after) {
+  if (site.temporary) return null; // favourites need a disk that lasts
   const b = h("button", { class: "star", "aria-pressed": String(f.favourite), title: "Favourite", "aria-label": `Favourite ${f.name}` }, f.favourite ? "★" : "☆");
   b.addEventListener("click", async () => {
     try { Object.assign(f, await api("files/" + f.id, { method: "PATCH", json: { favourite: !f.favourite } })); toast(f.favourite ? "Added to favourites" : "Removed from favourites"); after ? after() : b.replaceWith(starButton(f)); } catch (e) { fail(e); }
@@ -336,7 +347,7 @@ function resultCard(f) {
   const size = h("b", {}, sizeText(f.size)), fresh = !f.shown;
   if (fresh) { f.shown = true; count(size, before, f.size, sizeText); }
   return h("div", { class: "result" + (fresh ? " fresh" : "") }, h("strong", {}, f.name), h("span", { class: "sizes" }, size, ` was ${sizeText(before)}`), f.note && h("p", { class: "note" }, f.note),
-    h("a", { class: "button", href: `/api/files/${f.id}/download`, download: "" }, "Download"),
+    downloadLink(f),
     h("div", { class: "row" }, starButton(f), isPdf(f) && f.pages && h("button", { onclick: () => editFile(f) }, "Edit"), (isPdf(f) || f.mime.startsWith("image/")) && h("button", { onclick: () => { useFile(f); toolsView(); } }, "Use in another tool")));
 }
 
@@ -346,8 +357,13 @@ async function filesView() {
   $("#view").replaceChildren(box);
   let files;
   try { files = (await api("files")).files; } catch (e) { box.replaceChildren(h("p", { class: "error" }, e.message)); return; }
+  if (site.temporary) { // what this page made, even if this copy of the server never saw it
+    const seen = new Set(files.map((f) => f.id));
+    files = [...files, ...results().filter((f) => !seen.has(f.id))].sort((a, b) => b.created - a.created);
+  }
   const fav = files.filter((f) => f.favourite), recent = files.filter((f) => !f.favourite);
   const group = (title, info, list, empty) => h("section", {}, h("div", { class: "head" }, h("h2", {}, title), h("p", {}, info)), list.length ? h("ul", {}, list.map(fileCard)) : h("div", { class: "blank" }, h("p", {}, empty)));
+  if (site.temporary) { box.replaceChildren(group("Files from this visit", "Download what you need. They disappear when you close this page.", files, "Files you make will appear here.")); return; }
   box.replaceChildren(group("Favourites", "Kept until you delete them", fav, "Star a finished file to keep it here."), group("Last 10 files", `${recent.length} of 10. The 11th removes the oldest.`, recent, "Files you make will appear here."));
 }
 function fileCard(f) {
@@ -362,18 +378,18 @@ function fileCard(f) {
   const del = h("button", { class: "danger" }, "Delete");
   del.addEventListener("click", async () => {
     if (!del.dataset.sure) { del.dataset.sure = 1; del.textContent = "Delete for good?"; setTimeout(() => { delete del.dataset.sure; del.textContent = "Delete"; }, 4000); return; }
-    try { await api("files/" + f.id, { method: "DELETE" }); toast("Deleted"); filesView(); } catch (e) { fail(e); }
+    try { await api("files/" + f.id, { method: "DELETE" }); letGo(f.id); toast("Deleted"); filesView(); } catch (e) { fail(e); }
   });
   const usable = isPdf(f) || f.mime.startsWith("image/");
-  return h("li", { class: "glass glow lean" }, h("div", { class: "face" }, canPreview(f) ? h("img", { alt: "", src: preview(f.id, 1, 500), loading: "lazy" }) : h("span", { class: "kind" }, f.name.split(".").pop().toUpperCase()), starButton(f, filesView)),
+  return h("li", { class: "glass glow lean" }, h("div", { class: "face" }, canPreview(f) ? mend(h("img", { alt: "", src: preview(f.id, 1, 500), loading: "lazy" }), f.id) : h("span", { class: "kind" }, f.name.split(".").pop().toUpperCase()), starButton(f, filesView)),
     name, h("div", { class: "meta" }, `${sizeText(f.size)}, ${new Date(f.created * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`),
-    h("a", { class: "button", href: `/api/files/${f.id}/download`, download: "" }, "Download"),
+    downloadLink(f),
     h("div", { class: "row" }, isPdf(f) && f.pages && h("button", { onclick: () => editFile(f) }, "Edit"), usable && h("button", { onclick: () => useFile(f) }, "Use"), h("button", { onclick: rename }, "Rename"), del));
 }
 
 // ---------- editor entry ----------
 async function editFile(f) {
-  try { const s = await api("edit", { method: "POST", json: { file: f.id } }); location.hash = "#edit/" + s.id; } catch (e) { fail(e); }
+  try { const s = await api("edit", { method: "POST", json: { file: f.id } }); holdEdit(s); location.hash = "#edit/" + s.id; } catch (e) { fail(e); }
 }
 async function editStart() {
   const add = async (files) => { button.disabled = true; button.textContent = "Opening"; try { await editFile(await upload(files[0])); } catch (e) { fail(e); } button.disabled = false; button.textContent = "Choose a PDF"; };
@@ -407,4 +423,4 @@ window.addEventListener("hashchange", () => swap(route));
 let sizing;
 window.addEventListener("resize", () => { clearTimeout(sizing); sizing = setTimeout(() => { glide($(".top nav"), "[aria-current]"); if ($(".toollist")) glide($(".toollist"), "[aria-pressed=true]"); }, 80); });
 document.fonts.ready.then(() => window.dispatchEvent(new Event("resize")));
-route();
+api("about").then((a) => Object.assign(site, a), fail).then(route);

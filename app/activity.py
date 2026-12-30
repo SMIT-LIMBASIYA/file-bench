@@ -64,15 +64,22 @@ class Activity:
 
     # ---------- devices ----------
 
-    def sign_in(self, lock: str, ip: str, agent: str, model: str = "") -> str:
+    def sign_in(self, lock: str, ip: str, agent: str, model: str = "", make=None) -> str:
         """Start a session. Only a hash of its token is stored, so the database alone can't be used to sign in."""
-        token, did, now = secrets.token_urlsafe(32), secrets.token_hex(8), time.time()
+        did, now = secrets.token_hex(8), time.time()
         about, kind = describe(agent, model)
+        token = make(lock, did, about, kind, now) if make else secrets.token_urlsafe(32)
         with self.lock, self.db:
             self.db.execute("INSERT INTO devices (id, token, lock, about, kind, ip, created, seen) VALUES (?,?,?,?,?,?,?,?)",
                             (did, _hash(token), lock, about, kind, ip, now, now))
         self.record("signin", "Signed in", device=did, ip=ip)
         return token
+
+    def welcome(self, token: str, lock: str, ip: str, card: dict):
+        """Note a device that signed in on another copy of a temporary site."""
+        with self.lock, self.db:
+            self.db.execute("INSERT OR IGNORE INTO devices (id, token, lock, about, kind, ip, created, seen) VALUES (?,?,?,?,?,?,?,?)",
+                            (card["id"], _hash(token), lock, card["about"], card["kind"], ip, card["created"], time.time()))
 
     def current(self, token: str | None, lock: str, ip: str) -> dict | None:
         """The signed-in device this token belongs to, if it still is."""

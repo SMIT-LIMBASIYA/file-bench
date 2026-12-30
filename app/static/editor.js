@@ -1,4 +1,5 @@
-import { h, $, api, toast, fail, pickFiles } from "./app.js";
+import { api, downloadLink, fail, h, pickFiles, toast, tooBig } from "./app.js";
+import { hold, holdEdit, lastVersion, mend, site } from "./keep.js";
 
 const MODES = [["line", "Edit a line"], ["para", "Edit a paragraph"], ["addtext", "Add text"], ["erase", "Erase"]];
 
@@ -16,7 +17,8 @@ export function openEditor(root, sid) {
   let paper, picture;
 
   async function start() {
-    try { session = await api(base); } catch (e) { fail(e); location.hash = "#edit"; return; }
+    const v = lastVersion(sid);
+    try { session = await api(base + (v ? `?v=${v}` : "")); holdEdit(session); } catch (e) { fail(e); location.hash = "#edit"; return; }
     if (gone) return;
     drawThumbs(); await show(1);
   }
@@ -24,13 +26,19 @@ export function openEditor(root, sid) {
     const turn = ++drawing;
     number = n;
     try {
-      const data = await api(`${base}/page/${n}`);
+      const data = await api(`${base}/page/${n}?v=${session.version}`);
       if (gone || turn !== drawing) return;
       page = data;
       const img = new Image();
       img.alt = `Page ${n}`; img.draggable = false;
       img.src = imageUrl(n, Math.min(3000, Math.round(page.width * px() * Math.min(2, window.devicePixelRatio || 1))));
-      await img.decode();
+      for (let go = 0; ; go++) { // on the temporary site the picture may need the PDF handed back first
+        try { await img.decode(); break; } catch (e) {
+          if (!site.temporary || go > 4) throw e;
+          await api(`${base}?v=${session.version}`);
+          img.src = `${img.src.split("&again")[0]}&again=${go}`;
+        }
+      }
       if (gone || turn !== drawing) return;
       picture = img;
     } catch (e) { if (!gone) fail(e); return; }
@@ -50,7 +58,7 @@ export function openEditor(root, sid) {
     [stage.scrollLeft, stage.scrollTop] = keep;
   }
   function drawThumbs() {
-    thumbs.replaceChildren(...Array.from({ length: session.pages }, (_, i) => h("button", { "aria-label": `Page ${i + 1}`, "aria-pressed": String(i + 1 === number), onclick: async () => { if (await commit()) show(i + 1); } }, h("img", { alt: "", loading: "lazy", src: imageUrl(i + 1, 160) }), String(i + 1))));
+    thumbs.replaceChildren(...Array.from({ length: session.pages }, (_, i) => h("button", { "aria-label": `Page ${i + 1}`, "aria-pressed": String(i + 1 === number), onclick: async () => { if (await commit()) show(i + 1); } }, mend(h("img", { alt: "", loading: "lazy", src: imageUrl(i + 1, 160) }), base), String(i + 1))));
   }
   function drawBar() {
     const step = (z) => { zoom = Math.max(0.3, Math.min(4, z)); commit().then((ok) => ok && show(number)); };
@@ -66,12 +74,13 @@ export function openEditor(root, sid) {
   // ---------- talking to the server ----------
   async function send(op, file) {
     if (busy) return false;
+    if (file && tooBig(file)) { fail(new Error(tooBig(file))); return false; }
     busy = true; paper.classList.add("working");
     const form = new FormData();
     form.append("change", JSON.stringify({ page: number, ...op })); form.append("version", session.version);
     if (file) form.append("picture", file);
     let notes = [], ok = true;
-    try { const r = await api(`${base}/apply`, { method: "POST", form }); notes = r.notes; session = r; } catch (e) { fail(e); ok = false; }
+    try { const r = await api(`${base}/apply`, { method: "POST", form }); notes = r.notes; session = r; holdEdit(r); } catch (e) { fail(e); ok = false; }
     busy = false;
     if (gone) return ok;
     paper.classList.remove("working");
@@ -82,15 +91,16 @@ export function openEditor(root, sid) {
   async function move(way) {
     if (busy) return;
     cancel(); busy = true;
-    try { session = await api(`${base}/${way}`, { method: "POST" }); } catch (e) { fail(e); }
+    try { session = await api(`${base}/${way}?v=${session.version}`, { method: "POST" }); holdEdit(session); } catch (e) { fail(e); }
     busy = false; drawThumbs(); await show(number);
   }
   async function save() {
     if (!(await commit()) || busy) return;
     busy = true; drawBar();
     try {
-      const f = await api(`${base}/save`, { method: "POST" });
-      props.prepend(h("div", { class: "result" }, h("strong", {}, f.name), h("span", {}, "Saved in My files"), h("a", { class: "button", href: `/api/files/${f.id}/download`, download: "" }, "Download")));
+      const f = await api(`${base}/save?v=${session.version}`, { method: "POST" });
+      hold(f);
+      props.prepend(h("div", { class: "result" }, h("strong", {}, f.name), h("span", {}, "Saved in My files"), downloadLink(f)));
       props.scrollTop = 0; toast("Saved");
     } catch (e) { fail(e); }
     busy = false; drawBar();

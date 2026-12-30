@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from .errors import UserError
+from .errors import Missing, UserError
 
 HISTORY = 10
 UPLOAD_HOURS = 24
@@ -35,10 +35,13 @@ class Store:
             " favourite INTEGER NOT NULL DEFAULT 0, tool TEXT)")
         self.db.commit()
 
-    def add(self, data: bytes, name: str, mime: str, kind="result", pages=None, tool=None) -> dict:
-        fid = secrets.token_hex(12)
-        (self.files / fid).write_bytes(data)
+    def add(self, data: bytes, name: str, mime: str, kind="result", pages=None, tool=None, fid=None) -> dict:
+        """fid is for putting back a file that already had an id."""
         with self.lock:
+            if fid and self.db.execute("SELECT 1 FROM files WHERE id=?", (fid,)).fetchone():
+                return self.get(fid)
+            fid = fid or secrets.token_hex(12)
+            (self.files / fid).write_bytes(data)
             self.db.execute("INSERT INTO files (id, name, kind, mime, size, pages, created, tool) VALUES (?,?,?,?,?,?,?,?)",
                             (fid, safe_name(name), kind, mime, len(data), pages, time.time(), tool))
             self._trim()
@@ -60,13 +63,13 @@ class Store:
         with self.lock:
             row = self.db.execute("SELECT * FROM files WHERE id=?", (fid,)).fetchone()
         if not row:
-            raise UserError("That file is no longer here. Add it again.")
+            raise Missing("That file is no longer here. Add it again.", fid)
         return {**{k: row[k] for k in row.keys() if k != "seq"}, "favourite": bool(row["favourite"])}
 
     def path(self, fid: str) -> Path:
         path = self.files / self.get(fid)["id"]
         if not path.exists():
-            raise UserError("That file is no longer here. Add it again.")
+            raise Missing("That file is no longer here. Add it again.", fid)
         return path
 
     def read(self, fid: str) -> bytes:
