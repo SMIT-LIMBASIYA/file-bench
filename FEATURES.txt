@@ -1,0 +1,153 @@
+FILE BENCH: APPLICATION PROMPT AND FULL FEATURE LIST
+====================================================
+
+You can read this as a feature list, or paste the whole file into an AI
+assistant or give it to a developer as the description of the app.
+
+
+PROMPT
+------
+Build "File bench", a private website for one person that replaces separate
+converter and PDF sites. The user uploads pictures or PDFs, picks a tool, sets
+the exact result they want and downloads it. It also has a visual PDF editor
+that keeps the original font, size and colour. Everything sits behind one
+password. The backend keeps the last 10 results, plus favourites. The look
+is "sea glass": see-through panels over live moving light. It works on computers
+and phones. It has every feature listed below.
+
+
+1. PRIVACY AND SIGN-IN
+----------------------
+- One password for the whole site. No usernames, sign-up or public links.
+- Every page, file and action is refused until you sign in.
+- 5 wrong passwords lock that address out for 5 minutes.
+- You stay signed in for 30 days, or until you sign out.
+- The password can contain today's date, so it changes every day at midnight.
+  Devices already signed in stay signed in.
+- Changing the password setting signs out every device.
+- Signing out, or being signed out from the Log page, ends that session on the
+  server, so a copied cookie stops working too.
+- Files are stored on your own server and are not sent to other services.
+- Search engines are told not to list the site.
+
+
+2. ADDING FILES
+---------------
+- Drag and drop, or choose files.
+- Up to 100 MB each (can be changed on the server).
+- Opens JPG, PNG, WebP, AVIF, HEIC, TIFF, BMP, GIF, ICO, SVG and PDF.
+- Preview of each file, with buttons to reorder or remove it.
+- Damaged or wrong files give a clear message.
+
+
+3. CONVERT
+----------
+Turn pictures or PDFs into:
+- PDF, JPG, PNG, WebP, AVIF, HEIC, TIFF, BMP, GIF or ICO
+- Word (.docx) or plain text, from PDFs only
+
+Settings:
+- File name: type your own, or leave it empty for an automatic name.
+- Several files: keep them separate, or merge them into one PDF, Word or text
+  file. Pictures and PDFs can be mixed when making PDFs. Picture formats
+  always stay separate.
+- Names for separate files: type one under each file. Empty ones become the
+  current name in capitals plus the finished size, such as
+  ___HOLIDAY PHOTO___49KB___.pdf. They download together as one zip.
+- Min size and Max size, in KB or MB. Use one, both or neither.
+  Max: quality is lowered first, then the picture's dimensions if needed.
+  Min: quality is raised first, then invisible blank data is added.
+  A note tells you when blank data was added or a max wasn't possible.
+  With several files, the limits apply to each file, not to the zip.
+- For pictures: width and height in pixels, mm, cm or inches, and dots per
+  inch. If the shape is different: keep all of it, crop to fill, or stretch.
+- For PDFs: page size (same as original, A3, A4, A5, Letter, Legal or custom),
+  direction (follow each page, portrait, landscape), fit (show all, fill and
+  crop, stretch) and margin in mm.
+- PDF to pictures: all pages, or chosen ones such as 1-3, 5.
+
+
+4. PDF TOOLS
+------------
+- Merge: join PDFs and pictures into one PDF, in the order you choose.
+- Make smaller: by level (a little, balanced, a lot) or to a largest file size.
+- Arrange pages: drag to reorder, turn or remove pages.
+- Split: one file per page, or your own groups such as 1-3; 4-6.
+- Change page size: same sizes, direction, fit and margin as Convert.
+- Add page numbers: 4 styles, 6 positions, first number and text size.
+- Add watermark: your text, strength, angle and colour.
+- Add password: lock a PDF.
+- Remove password: unlock a PDF whose password you know.
+
+
+5. PDF EDITOR
+-------------
+- Edit a line: click it and type. It keeps its font, size and colour.
+- Edit a paragraph: the lines wrap again inside the same width.
+- Change the size, colour, bold or italic of text.
+- Add text anywhere, in a font that matches the page.
+- Add a picture: drag to move, drag the corner to resize.
+- Match the page background: removes the plain colour around a picture so the
+  page shows through.
+- Replace, move, resize or delete pictures already in the PDF.
+- Erase: drag over an area to remove what is there for good. The gap is filled
+  to match the page.
+- Undo and Redo, also with Ctrl+Z.
+- Page thumbnails and zoom.
+- Save PDF puts a new copy in My files. The original is not changed.
+- Supports Hindi and other world scripts when a font for them is installed.
+
+
+6. MY FILES
+-----------
+- Keeps your last 10 results. The 11th removes the oldest.
+- Star a file to make it a favourite. Favourites stay until you delete them and
+  don't count towards the 10.
+- Download, rename, delete (asks first), edit a PDF, or use a file in a tool.
+- Shows a preview, the size and the date.
+- Uploads are removed after 24 hours and unfinished edits after 48 hours.
+
+
+7. LOG
+------
+- Signed-in devices, this one first, then the most recently active. Each shows
+  its browser and device, IP address, sign-in time and last activity.
+- Rename a device, sign one out, or sign out all others.
+- Activity, newest first: sign-ins, wrong passwords, lockouts, uploads,
+  conversions with their settings, PDF edits, downloads, renames, favourites,
+  deletions, automatic removals and errors, each with time, device and IP.
+- Filter by device or by kind of activity. Refreshes every 15 seconds.
+- Kept for 180 days. It can't be edited or deleted from the site.
+- Never records passwords, text typed into PDFs, or file contents.
+
+
+8. THE LOOK
+-----------
+- Deep bottle green, with frosted glass panels floating over slow moving light.
+- Each format has its own glass colour. Choosing one turns the light that colour.
+- The upload and sign-in panes bend the light behind them, like real glass.
+- Panels glow under the pointer. Cards in My files tilt towards it.
+- Files slide to their new place when reordered, and sizes count up or down.
+- On phones the menu is at the bottom and files are a sideways strip.
+- The Make button always stays in view.
+- If the device asks for less motion, everything stands still. If it can't draw
+  the light, a plain background shows instead.
+- No outside libraries, fonts or services.
+
+
+9. RUNNING IT
+-------------
+- On your computer: python dev.py, then http://localhost:8010
+- On your own server (such as Oracle Cloud, ARM or AMD): Docker Compose, with
+  automatic HTTPS. The steps are in DEPLOY.md.
+- Built with Python, FastAPI, PyMuPDF, Pillow, SQLite and plain JavaScript.
+
+
+10. LIMITS TO KNOW
+------------------
+- PDFs often hold only the letters they use. If you type a missing one, the
+  closest font draws it and the editor tells you.
+- Text in a scanned page is part of a picture. Use Erase, then Add text.
+- Word, Excel and PowerPoint files can't be turned into PDF.
+- There is no text recognition (OCR) for scans.
+- ICO pictures are at most 256 pixels.
