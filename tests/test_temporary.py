@@ -1,7 +1,11 @@
 """The temporary site: no lasting disk, and any request may reach a different copy of the server."""
 import base64
 import json
+import subprocess
+import sys
 import time
+import tomllib
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -151,3 +155,25 @@ def test_the_full_site_is_unchanged(tmp_path):
     assert web.get("/api/files/" + "0" * 24 + "/download").status_code == 400
     assert web.post("/api/restore", data={"id": "0" * 24, "name": "a.png", "kind": "upload"}, files={"file": ("file", b"x")}).status_code == 400
     assert web.get("/api/edit/" + "0" * 24 + "/backup?v=0").status_code == 400
+
+
+ROOT = Path(__file__).parent.parent
+VERCEL = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def test_vercel_installs_the_same_versions():
+    assert sorted(VERCEL["project"]["dependencies"]) == sorted((ROOT / "requirements.txt").read_text(encoding="utf-8").split())
+
+
+def test_nothing_needs_the_packages_vercel_leaves_out():
+    left_out = VERCEL["tool"]["uv"]["exclude-dependencies"]
+    code = f"""
+import sys
+for name in {left_out!r} + ["google.protobuf", "flatbuffers"]:
+    sys.modules[name] = None  # importing it now fails, as it would there
+from app import pdfs
+from tests.conftest import make_pdf
+assert pdfs.to_docx(make_pdf(2))[:2] == b"PK"
+"""
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
